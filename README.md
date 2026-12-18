@@ -53,14 +53,22 @@ python agent.py     # a Strands agent on Bedrock that uses the tools
 
 ## Set it up in the AWS console
 
-1. **Store the key.** Open the AgentCore console, go to **Identity → Outbound Auth**, and choose **Add OAuth client / API key → Add API key**. Name it, for example `oxylabs-web-api-key`, choose **Provide API key**, paste your Web API key, and choose **Add**.
-2. **Create the gateway.** Go to **Gateways → Create gateway**. Give it a name, and under **Inbound auth** pick how your agents will sign in: let the console create a Cognito configuration for you, or point it at your own OAuth identity provider. Let the console create the service role.
-3. **Add the target.** In the gateway's **Targets** section, choose **Add target**, with these settings:
-   - **Target type:** MCP server
-   - **Endpoint:** `https://mcp.oxylabs.io/web-api-mcp`
-   - **Outbound auth:** API key, with the key from step 1
-   - **Location:** Header. **Parameter name:** `Authorization`. **Prefix:** `Bearer`
-4. When the target's status is **Ready**, the gateway has synced the tools. Copy the gateway's URL (it ends in `/mcp`) for your agents.
+Open the [Amazon Bedrock AgentCore console](https://console.aws.amazon.com/bedrock-agentcore/home) in the Region you want.
+
+1. **Store the key.** Go to **Tools → Outbound Auth** and choose **Add Outbound Auth → API key**. Enter a name, for example `oxylabs-web-api-key`. Under **API key type**, keep **API key only** and paste your Web API key (or choose **API key via Secrets Manager** if the key is already in a secret). Choose **Add**.
+2. **Start the gateway.** Go to **Resources → Gateways** and choose **Create Gateway**.
+   - **Step 1, Define gateway details:** enter a gateway name. Under **Permissions**, keep **Create default role**.
+   - **Step 2, Configure Inbound Identity:** this sets how your agents sign in to the gateway. Keep **Use JSON Web Tokens (JWT)** with **Quick create configurations with Cognito**, or choose **Use existing Identity provider configurations** for your own OAuth provider.
+3. **Add the target (step 3, Add targets).**
+   - **Select a target protocol:** MCP target. **Target name:** for example `oxylabs`. It becomes the tool name prefix (`oxylabs___search`).
+   - **Passthrough:** keep **Do not use passthrough - default aggregated**.
+   - **Target type:** MCP server. **MCP endpoint:** `https://mcp.oxylabs.io/web-api-mcp`. **MCP listing mode:** keep **Default**.
+   - **Outbound Auth configurations:** API key, and under **API key** choose the key from step 1.
+   - Expand **Additional configurations - optional** and fill it in. The section is marked optional, but the Oxylabs server needs it: **Authorization key location** Header, **Parameter name** `Authorization`, **Prefix** `Bearer`. Without these the console saves the target with no key, and every tool call answers that the Web API key is missing.
+4. **Step 4, Review and create:** choose **Create Gateway**. With **Quick create configurations with Cognito**, the page then shows the Cognito client ID and client secret once. Save them. The scope to request is `<gateway name>/genesis-gateway:invoke`.
+5. Open the gateway's **Configuration** tab. When the target in **Targets** shows **Ready**, the tools are synced. Copy the **Gateway resource URL** (it ends in `/mcp`) for your agents. **View code** on the gateway page shows how to get a token and connect.
+
+Set the key on the target when you create it. The console gives the default role access to the key at that point. If you add or change the key on the target later with **Edit**, the role isn't updated, and calls fail with `not authorized to perform: bedrock-agentcore:GetWorkloadAccessToken`. Then attach the permissions from [the CLI section](#set-it-up-with-the-aws-cli) to the role yourself.
 
 ## Set it up with the AWS CLI
 
@@ -197,7 +205,7 @@ with gateway:
 ## Good to know
 
 - **Long calls.** Pages that need JavaScript rendering take longer: 15–40 seconds is common, and several pages in one call can take minutes. In our tests the gateway passed calls of over three minutes. When a page takes longer than the server waits, the tool returns a request ID, and the agent can collect the result with `oxylabs___check_requests`.
-- **Tool updates.** The gateway syncs the tool list when the target is created or updated. When the Oxylabs server adds or changes tools, sync again with `aws bedrock-agentcore-control synchronize-gateway-targets --gateway-identifier <gateway-id> --target-id-list <target-id>`, or **Sync** in the console.
+- **Tool updates.** The gateway syncs the tool list when the target is created or updated. When the Oxylabs server adds or changes tools, sync again with `aws bedrock-agentcore-control synchronize-gateway-targets --gateway-identifier <gateway-id> --target-id-list <target-id>`, or select the target in the gateway's **Configuration** tab and choose **Sync**.
 - **Rotating the key.** Run `aws bedrock-agentcore-control update-api-key-credential-provider --cli-input-json file://provider.json` with the new key. The target keeps pointing at the same credential provider, so nothing else changes.
 - **Inbound auth.** Don't create the gateway with no authorization. Anyone with the URL could then use the tools, and the calls are billed to your Web API key. For agents that run inside AWS, IAM authorization (`AWS_IAM`) is an alternative to JWT.
 - **Semantic search.** For gateways with many targets, AgentCore can add a tool-search tool. You can only turn it on when you create the gateway (`--protocol-configuration '{"mcp": {"searchType": "SEMANTIC"}}'`).
@@ -206,6 +214,7 @@ with gateway:
 ## Troubleshooting
 
 - **The tools are listed, but every call says the API key is missing or authentication failed.** The Oxylabs server lists its tools without checking the key, so a synced target doesn't prove the key is right. Check the credential provider's key, and that the target sends it as `Authorization` with the prefix `Bearer`.
+- **Every call fails with `not authorized to perform: bedrock-agentcore:GetWorkloadAccessToken` (or `GetResourceApiKey`).** The gateway's role can't read the key. This happens when the key was added to the target after the gateway was created. Attach the permissions from the CLI section to the role.
 - **The target status is `FAILED`.** Read `statusReasons` with `get-gateway-target`. Check that the endpoint is exactly `https://mcp.oxylabs.io/web-api-mcp`.
 - **The gateway returns 401 or 403 to your agent.** The token isn't from the gateway's identity provider, its client isn't in `allowedClients`, or it has expired (Cognito tokens last an hour by default).
 - **Bedrock says the model isn't available, or that the account is being verified.** New AWS accounts can wait a few hours for Bedrock access, and some models need the Anthropic use-case form or aren't offered to every account. Try another model with `BEDROCK_MODEL_ID`.
@@ -213,7 +222,7 @@ with gateway:
 
 ## Clean up
 
-`./teardown.sh` deletes the target, the gateway, the credential provider (and its secret), the Cognito user pool and the IAM role. In the console, delete them in the same order: targets, gateway, then the API key under **Identity**.
+`./teardown.sh` deletes the target, the gateway, the credential provider (and its secret), the Cognito user pool and the IAM role. In the console, delete them in the same order: the gateway (with its targets) under **Resources → Gateways**, then the key under **Tools → Outbound Auth**. If you used **Quick create configurations with Cognito** and **Create default role**, also delete that user pool in Cognito and that role in IAM.
 
 ## License
 
