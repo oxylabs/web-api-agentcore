@@ -1,0 +1,5 @@
+.agentcore.env
+.venv/
+__pycache__/
+*.pyc
+provider.json
